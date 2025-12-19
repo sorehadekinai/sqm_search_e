@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>光害マップ検索</title>
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <style>
+        body { font-family: sans-serif; margin: 0; padding: 0; background-color: #f4f4f4; }
+        .container { max-width: 800px; margin: 0 auto; padding: 10px; background-color: #fff; min-height: 100vh; }
+        h1 { font-size: 1.5em; margin: 0.5em 0; text-align: center; }
+        
+        /* 地図の設定 */
+        #map { height: 400px; width: 100%; border-radius: 8px; margin-bottom: 15px; z-index: 1; }
+        
+        /* コントロールエリア */
+        .controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 15px; }
+        .input-group { display: flex; gap: 10px; }
+        .input-group input { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 16px; }
+        
+        .buttons { display: flex; gap: 10px; }
+        button { flex: 1; padding: 12px; cursor: pointer; border: none; border-radius: 4px; font-weight: bold; color: white; font-size: 16px; transition: opacity 0.2s; }
+        .btn-search { background-color: #007bff; }
+        .btn-current { background-color: #28a745; }
+        .btn-clear { background-color: #6c757d; font-size: 0.8em; padding: 5px 10px; width: auto; flex: none; margin-left: auto; }
+        button:hover { opacity: 0.9; }
+
+        /* 結果表示 */
+        .result-box { border: 1px solid #ccc; padding: 1em; margin-top: 1em; border-radius: 8px; background: #e9ecef; }
+        
+        /* 履歴リスト */
+        .history-section { margin-top: 30px; border-top: 1px solid #eee; padding-top: 10px; }
+        .history-header { display: flex; align-items: center; margin-bottom: 10px; }
+        .history-list { list-style: none; padding: 0; margin: 0; }
+        .history-item { background: #fff; border: 1px solid #ddd; padding: 10px; margin-bottom: 8px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+        .history-item:hover { background-color: #f0f8ff; border-color: #007bff; }
+        .history-info { font-size: 0.9em; color: #555; }
+        .history-sqm { font-weight: bold; color: #007bff; font-size: 1.1em; }
+
+        .info-section { margin-top: 30px; border-top: 1px solid #eee; padding-top: 10px; }
+        .info-box { border: 1px solid #ccc; padding: 1em; margin-top: 1em; border-radius: 8px; background: #e9ecef; }
+
+        @media (max-width: 600px) {
+            #map { height: 300px; }
+            .buttons { flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>🌃 光害（SQM）チェッカー</h1>
+    
+    <div id="map"></div>
+
+    <div class="controls">
+        <div class="input-group" style="margin-bottom: 10px;">
+            <input type="text" id="addressInput" placeholder="地名・住所で移動 (例: 新宿駅)" onkeypress="if(event.key === 'Enter') searchAddress()">
+            <button onclick="searchAddress()" style="background-color: #17a2b8; flex: 0 0 80px;">移動</button>
+        </div>
+        <div class="input-group">
+            <input type="number" id="lat" step="0.0001" placeholder="緯度" value="35.6896">
+            <input type="number" id="lon" step="0.0001" placeholder="経度" value="139.6917">
+        </div>
+        <div class="buttons">
+            <button class="btn-current" onclick="getCurrentLocation()">📍 現在地</button>
+            <button class="btn-search" onclick="checkSQM()">🔍 検索</button>
+        </div>
+    </div>
+
+    <div id="result"></div>
+
+    <div class="info-section">
+        <div class="info-box">
+            <h3>📖 説明</h3>
+            <p>使用しているデータは、ATLAS 2015のものです。</p>
+            <p>
+              Falchi, Fabio; Cinzano, Pierantonio; Duriscoe, Dan; Kyba, Christopher CM; Elvidge, Christopher D.; Baugh, Kimberly; 
+              Portnov, Boris; Rybnikova, Nataliya A.; Furgoni, Riccardo (2016): 
+              Supplement to: The New World Atlas of Artificial Night Sky Brightness. V. 1.1. GFZ Data Services. <br>
+              https://doi.org/10.5880/GFZ.1.4.2016.001<br>
+              Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+            </p>
+        </div>
+    </div>
+
+    <div class="history-section">
+        <div class="history-header">
+            <h3>📜 検索履歴</h3>
+            <button class="btn-clear" onclick="clearHistory()">履歴クリア</button>
+        </div>
+        <ul id="historyList" class="history-list"></ul>
+    </div>
+</div>
+
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script>
+        // 検索回数カウンタ
+        let searchCount = 0;
+
+        // --- 地図の初期化 ---
+        const map = L.map('map').setView([35.6896, 139.6917], 10);
+        
+        // OpenStreetMapレイヤーを追加
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        }).addTo(map);
+
+        // マーカーを追加
+        let marker = L.marker([35.6896, 139.6917], {draggable: true}).addTo(map);
+
+        // マーカー移動時に座標入力欄を更新
+        marker.on('dragend', function(e) {
+            const pos = e.target.getLatLng();
+            updateInputs(pos.lat, pos.lng);
+        });
+
+        // 地図クリック時にマーカー移動＆座標更新
+        map.on('click', function(e) {
+            marker.setLatLng(e.latlng);
+            updateInputs(e.latlng.lat, e.latlng.lng);
+        });
+
+        function updateInputs(lat, lon) {
+            document.getElementById('lat').value = parseFloat(lat).toFixed(4);
+            document.getElementById('lon').value = parseFloat(lon).toFixed(4);
+        }
+
+        // --- 現在地取得 ---
+        function getCurrentLocation() {
+            if (!navigator.geolocation) {
+                alert("お使いのブラウザは現在地取得に対応していません。");
+                return;
+            }
+            navigator.geolocation.getCurrentPosition(
+                (position) => {
+                    const lat = position.coords.latitude;
+                    const lon = position.coords.longitude;
+                    map.setView([lat, lon], 13);
+                    marker.setLatLng([lat, lon]);
+                    updateInputs(lat, lon);
+                },
+                (error) => {
+                    alert("現在地を取得できませんでした: " + error.message);
+                }
+            );
+        }
+
+        // --- 住所検索 (国土地理院 API) ---
+        async function searchAddress() {
+            const query = document.getElementById('addressInput').value;
+            if (!query) return;
+
+            // 国土地理院 地名検索API
+            const url = `https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(query)}`;
+            
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                
+                if (data && data.length > 0) {
+                    const coords = data[data.length - 1].geometry.coordinates; // [lon, lat]
+                    const lon = coords[0];
+                    const lat = coords[1];
+                    
+                    map.setView([lat, lon], 14);
+                    marker.setLatLng([lat, lon]);
+                    updateInputs(lat, lon);
+                } else {
+                    alert("場所が見つかりませんでした。");
+                }
+            } catch (e) {
+                console.error(e);
+                alert("検索中にエラーが発生しました。");
+            }
+        }
+
+        // --- SQM検索 ---
+        async function checkSQM() {
+            const lat = document.getElementById('lat').value;
+            const lon = document.getElementById('lon').value;
+            const resultDiv = document.getElementById('result');
+            
+            resultDiv.innerHTML = "<p>検索中...</p>";
+
+            // Cloud Functions の URL
+            const url = "https://asia-northeast1-awesome-terra-234810.cloudfunctions.net/sqm-light-pollution";
+            const addressVal = document.getElementById('addressInput').value;
+            const locationName = addressVal || '指定地点';
+            const targetUrl = `${url}?lat=${lat}&lon=${lon}&name=${encodeURIComponent(locationName)}`;
+
+            try {
+                const response = await fetch(targetUrl);
+                if (!response.ok) throw new Error(`API Error: ${response.status}`);
+                
+                const data = await response.json();
+                const item = data[0]; // 単一地点検索なので先頭を取得
+
+                // 検索回数をカウントし、5回を超えていたら算出後（表示前）に1.5秒待機
+                searchCount++;
+                if (searchCount > 5) {
+                    resultDiv.innerHTML = "<p>検索中... (待機中)</p>";
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                }
+
+                if (!item) {
+                    resultDiv.innerHTML = "<p>データが見つかりませんでした。</p>";
+                    return;
+                }
+
+                const sqmVal = item.sqm ? item.sqm.toFixed(2) : '-';
+                const comment = getComment(item.sqm);
+
+                resultDiv.innerHTML = `
+                    <div class="result-box">
+                        <h3>測定結果</h3>
+                        <p><strong>SQM値:</strong> ${sqmVal} mag/arcsec²</p>
+                        <p><strong>判定:</strong> ${comment}</p>
+                        <p><small>人工輝度: ${item.artificial_mcd} mcd/m²</small></p>
+                    </div>
+                `;
+
+                // 履歴に追加
+                addToHistory(lat, lon, sqmVal, comment, item.name);
+
+            } catch (e) {
+                console.error(e);
+                resultDiv.innerHTML = `<p style="color:red;">エラーが発生しました: ${e.message}</p>`;
+            }
+        }
+
+        function getComment(sqm) {
+            if (sqm === null) return "データなし";
+            if (sqm >= 21.5) return "🌟 非常に暗い（星空観測に最適）";
+            if (sqm >= 20.0) return "⭐ 暗い（天の川が見える）";
+            if (sqm >= 18.0) return "🏙️ 明るい（郊外）";
+            return "💡 非常に明るい（都市部）";
+        }
+
+        // --- 履歴機能 ---
+        function loadHistory() {
+            const history = JSON.parse(localStorage.getItem('sqm_history') || '[]');
+            const list = document.getElementById('historyList');
+            list.innerHTML = '';
+            history.forEach((item, index) => {
+                const li = document.createElement('li');
+                li.className = 'history-item';
+                li.innerHTML = `
+                    <div class="history-info">
+                        <div>${new Date(item.date).toLocaleString()}</div>
+                        <div style="font-weight:bold; color:#333;">${item.name || '指定地点'}</div>
+                        <div>Lat: ${parseFloat(item.lat).toFixed(3)}, Lon: ${parseFloat(item.lon).toFixed(3)}</div>
+                    </div>
+                    <div class="history-sqm">${item.sqm}</div>
+                `;
+                li.onclick = () => restoreFromHistory(item);
+                list.appendChild(li);
+            });
+        }
+
+        function addToHistory(lat, lon, sqm, comment, name) {
+            const history = JSON.parse(localStorage.getItem('sqm_history') || '[]');
+            const newItem = {
+                lat: lat,
+                lon: lon,
+                sqm: sqm,
+                comment: comment,
+                name: name,
+                date: new Date().toISOString()
+            };
+            // 先頭に追加し、最大10件に制限
+            history.unshift(newItem);
+            if (history.length > 10) history.pop();
+            
+            localStorage.setItem('sqm_history', JSON.stringify(history));
+            loadHistory();
+        }
+
+        function restoreFromHistory(item) {
+            // 地図移動
+            map.setView([item.lat, item.lon], 13);
+            marker.setLatLng([item.lat, item.lon]);
+            updateInputs(item.lat, item.lon);
+            
+            // 結果表示（APIを呼ばずに履歴から表示）
+            const resultDiv = document.getElementById('result');
+            resultDiv.innerHTML = `
+                <div class="result-box">
+                    <h3>履歴データ</h3>
+                    <p><strong>場所:</strong> ${item.name || '指定地点'}</p>
+                    <p><strong>SQM値:</strong> ${item.sqm} mag/arcsec²</p>
+                    <p><strong>判定:</strong> ${item.comment}</p>
+                    <p><small>測定日時: ${new Date(item.date).toLocaleString()}</small></p>
+                </div>
+            `;
+            // 画面上部へスクロール
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function clearHistory() {
+            if(confirm('履歴をすべて削除しますか？')) {
+                localStorage.removeItem('sqm_history');
+                loadHistory();
+            }
+        }
+
+        // 初期ロード時に履歴を表示
+        loadHistory();
+    </script>
+</body>
+</html>
